@@ -27,7 +27,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 SITE = os.path.join(ROOT, 'site')
 DIST = os.path.join(ROOT, 'dist')
 
-UA = 'Mozilla/5.0 (compatible; AinAlaHadathBot/1.0; +https://ain-ala-hadath.surge.sh/)'
+UA = 'Mozilla/5.0 (compatible; AinAlaHadathBot/1.0; +https://ain-ala-hadath.github.io/)'
 
 SOURCES = [
     {'name': 'بي بي سي عربي', 'url': 'https://feeds.bbci.co.uk/arabic/rss.xml', 'limit': 24},
