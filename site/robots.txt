@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://ain-ala-hadath.surge.sh/sitemap.xml
