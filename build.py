@@ -3,12 +3,17 @@
 """Build «عين على الحدث»: base site + fresh headlines from free Arabic RSS feeds.
 
 The base site (site/index.html) carries the 779 original articles inside the
-ARTICLES array. This script fetches the current RSS items from BBC Arabic and
-Sky News Arabia, downloads their images, and inserts them into the array right
-after the pinned editor's piece (index 0), newest first.
+ARTICLES array. This script fetches the current RSS items from the free Arabic
+feeds below, downloads their images, and inserts them into the array right after
+the pinned editorial (index 0), newest first, together with any original
+editorial articles kept in site/editorial.json.
 
 New items carry only a headline, a short lead, the source name and a link to the
 source. Full articles are never copied.
+
+The build also refreshes two things that would otherwise go stale inside the
+page: the weather snapshot for the 27 governorates (Open-Meteo, at build time)
+and the site URL used by the share buttons.
 """
 import hashlib
 import html as htmllib
@@ -22,6 +27,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
+from zoneinfo import ZoneInfo
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SITE = os.path.join(ROOT, 'site')
@@ -32,7 +38,40 @@ UA = 'Mozilla/5.0 (compatible; AinAlaHadathBot/1.0; +https://ain-ala-hadath.gith
 SOURCES = [
     {'name': 'بي بي سي عربي', 'url': 'https://feeds.bbci.co.uk/arabic/rss.xml', 'limit': 24},
     {'name': 'سكاي نيوز عربية', 'url': 'https://www.skynewsarabia.com/rss', 'limit': 24},
+    {'name': 'الجزيرة نت', 'url': 'https://www.aljazeera.net/aljazeerarss/a7c186be-1baa-4bd4-9d80-a84db769f779/73d0e1b4-532f-45ef-b135-bfdff8b8cab9', 'limit': 10},
+    {'name': 'فرانس 24 عربي', 'url': 'https://www.france24.com/ar/rss', 'limit': 10},
 ]
+
+# The site is published from this repo; the share buttons must point here and not
+# at the old Muse preview link the page was exported with.
+LIVE_URL = 'https://ain-ala-hadath.github.io/'
+
+# Weather is refreshed from Open-Meteo at build time (free, no key) for the same
+# 27 governorates the page already lists.
+GOVS = [
+    ('القاهرة', 30.0444, 31.2357), ('الجيزة', 30.0131, 31.2089), ('الإسكندرية', 31.2001, 29.9187),
+    ('المنصورة (الدقهلية)', 31.0409, 31.3785), ('الغردقة (البحر الأحمر)', 27.2579, 33.8116),
+    ('دمنهور (البحيرة)', 31.0341, 30.4682), ('الفيوم', 29.3084, 30.8428), ('طنطا (الغربية)', 30.7865, 31.0004),
+    ('الإسماعيلية', 30.6043, 32.2715), ('شبين الكوم (المنوفية)', 30.5586, 31.0100), ('المنيا', 28.1099, 30.7503),
+    ('بنها (القليوبية)', 30.4660, 31.1848), ('الخارجة (الوادي الجديد)', 25.4514, 30.5463),
+    ('السويس', 29.9668, 32.5498), ('أسوان', 24.0889, 32.8998), ('أسيوط', 27.1809, 31.1837),
+    ('بني سويف', 29.0661, 31.0994), ('بورسعيد', 31.2653, 32.3019), ('دمياط', 31.4165, 31.8133),
+    ('الزقازيق (الشرقية)', 30.5877, 31.5020), ('الطور (جنوب سيناء)', 28.2410, 33.6222),
+    ('كفر الشيخ', 31.1107, 30.9388), ('مرسى مطروح (مطروح)', 31.3543, 27.2373), ('الأقصر', 25.6872, 32.6396),
+    ('قنا', 26.1551, 32.7160), ('العريش (شمال سيناء)', 31.1316, 33.7984), ('سوهاج', 26.5591, 31.6957),
+]
+
+WMO = {
+    0: 'صافي', 1: 'صافي غالبًا', 2: 'غائم جزئيًا', 3: 'غائم',
+    45: 'شبورة', 48: 'شبورة كثيفة',
+    51: 'رذاذ خفيف', 53: 'رذاذ', 55: 'رذاذ كثيف', 56: 'رذاذ متجمد', 57: 'رذاذ متجمد',
+    61: 'مطر خفيف', 63: 'مطر متوسط', 65: 'مطر غزير', 66: 'مطر متجمد', 67: 'مطر متجمد',
+    71: 'ثلج خفيف', 73: 'ثلج متوسط', 75: 'ثلج كثيف', 77: 'حبيبات ثلج',
+    80: 'زخات مطر خفيفة', 81: 'زخات مطر', 82: 'زخات مطر غزيرة', 85: 'زخات ثلج', 86: 'زخات ثلج',
+    95: 'عواصف رعدية', 96: 'عواصف رعدية مع برَد', 99: 'عواصف رعدية مع برَد',
+}
+
+EDITORIAL = os.path.join(SITE, 'editorial.json')
 
 # Sky News Arabia section in the URL path -> site category
 SKY_CATS = {
@@ -241,14 +280,113 @@ def to_article(it):
     }
 
 
+def ar_num(n):
+    return str(n).translate(str.maketrans('0123456789', '٠١٢٣٤٥٦٧٨٩'))
+
+
+AR_WEEKDAYS = {0: 'الاثنين', 1: 'الثلاثاء', 2: 'الأربعاء', 3: 'الخميس', 4: 'الجمعة', 5: 'السبت', 6: 'الأحد'}
+AR_MONTHS = {1: 'يناير', 2: 'فبراير', 3: 'مارس', 4: 'أبريل', 5: 'مايو', 6: 'يونيو',
+             7: 'يوليو', 8: 'أغسطس', 9: 'سبتمبر', 10: 'أكتوبر', 11: 'نوفمبر', 12: 'ديسمبر'}
+
+
+def page_fixups(page):
+    """Keep the published copy pointing at the real site instead of the old preview link."""
+    page = re.sub(r"var SITE_URL = '[^']*';", "var SITE_URL = '%s';" % LIVE_URL, page, count=1)
+    page = page.replace("// Hero is pinned to the first story: Ahmed Mohamed's article stays on top",
+                        '// The hero is pinned to the editorial at index 0')
+    # The static date line (crawlers and readers without JS see this one) follows the build date.
+    now = datetime.now(ZoneInfo('Africa/Cairo'))
+    line = '%s، %s %s %s — القاهرة' % (AR_WEEKDAYS[now.weekday()], ar_num(now.day),
+                                       AR_MONTHS[now.month], ar_num(now.year))
+    page = re.sub(r'(<span id="todayLine">)[^<]*(</span>)',
+                  lambda m: m.group(1) + line + m.group(2), page, count=1)
+    return page
+
+
+def refresh_weather(page):
+    """Replace the frozen weather snapshot with a current reading for every governorate."""
+    lats = ','.join('%.4f' % g[1] for g in GOVS)
+    lons = ','.join('%.4f' % g[2] for g in GOVS)
+    url = ('https://api.open-meteo.com/v1/forecast?latitude=%s&longitude=%s'
+           '&current=temperature_2m,weather_code,wind_speed_10m&timezone=Africa%%2FCairo'
+           % (lats, lons))
+    try:
+        data = json.loads(fetch(url, timeout=30).decode('utf-8'))
+    except Exception as e:
+        log('weather skipped: %s' % e)
+        return page
+    rows = data if isinstance(data, list) else [data]
+    if len(rows) != len(GOVS):
+        log('weather skipped: %d rows for %d governorates' % (len(rows), len(GOVS)))
+        return page
+    lines = []
+    for gov, row in zip(GOVS, rows):
+        cur = row.get('current') or {}
+        temp = cur.get('temperature_2m')
+        if temp is None:
+            log('weather skipped: no reading for %s' % gov[0])
+            return page
+        cond = WMO.get(int(cur.get('weather_code') or 0), 'غائم جزئيًا')
+        wind = float(cur.get('wind_speed_10m') or 0)
+        lines.append('  {gov:"%s", temp:%.1f, cond:"%s", wind:%.1f}' % (gov[0], float(temp), cond, wind))
+    new_arr = 'var WEATHER = [\n' + ',\n'.join(lines) + '\n];'
+    try:
+        i = page.index('var WEATHER = [')
+        j = page.index('[', i)
+        end = find_close(page, j, '[', ']')
+    except ValueError:
+        log('weather skipped: WEATHER array not found')
+        return page
+    page = page[:i] + new_arr + page[end + 1:]
+    stamp = datetime.now(ZoneInfo('Africa/Cairo')).strftime('%Y-%m-%d %H:%M')
+    page = re.sub(r'/\* Weather snapshot[^*]*\*/',
+                  '/* Weather snapshot for all 27 governorates of Egypt — refreshed at build time '
+                  '(%s Cairo). Source: Open-Meteo. */' % stamp,
+                  page, count=1)
+    log('weather refreshed: %d governorates (%s Cairo)' % (len(lines), stamp))
+    return page
+
+
+def load_editorial():
+    """Original editorial articles kept in site/editorial.json, newest first."""
+    if not os.path.exists(EDITORIAL):
+        return []
+    try:
+        with open(EDITORIAL, encoding='utf-8') as fh:
+            raw = json.load(fh)
+    except Exception as e:
+        log('editorial.json skipped: %s' % e)
+        return []
+    out = []
+    for it in raw:
+        if not it.get('title') or not it.get('body'):
+            continue
+        out.append({
+            'cat': it.get('cat', 'رأي'),
+            'img': it.get('img', ''),
+            'alt': it.get('alt', it['title']),
+            'caption': it.get('caption', ''),
+            'title': it['title'],
+            'lead': it.get('lead', ''),
+            'time': it.get('time', 'قراءة ٢ دقائق'),
+            'author': it.get('author', 'هيئة التحرير'),
+            'body': it['body'],
+        })
+    log('editorial articles: %d' % len(out))
+    return out
+
+
 def build():
     base_html = os.path.join(SITE, 'index.html')
     page = open(base_html, encoding='utf-8').read()
+    page = page_fixups(page)
+    page = refresh_weather(page)
     have = existing_titles(page)
     log('base articles: %d unique titles' % len(have))
+    editorial = load_editorial()
 
     collected = []
-    seen = set(have)
+    seen = set(have) | set(norm_title(a['title']) for a in editorial)
     for src in SOURCES:
         try:
             raw = fetch(src['url'])
@@ -282,9 +420,9 @@ def build():
             shutil.copy2(p, os.path.join(DIST, extra))
 
     download_images(collected, os.path.join(DIST, 'assets'))
-    new_articles = [to_article(it) for it in collected]
+    new_articles = editorial + [to_article(it) for it in collected]
     n = len(new_articles)
-    log('new articles: %d' % n)
+    log('new articles: %d (%d editorial + %d from feeds)' % (n, len(editorial), n - len(editorial)))
 
     if n:
         js_items = json.dumps(new_articles, ensure_ascii=False).replace('</', '<\\/')
