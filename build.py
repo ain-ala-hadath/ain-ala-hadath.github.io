@@ -300,6 +300,11 @@ def page_fixups(page):
                                        AR_MONTHS[now.month], ar_num(now.year))
     page = re.sub(r'(<span id="todayLine">)[^<]*(</span>)',
                   lambda m: m.group(1) + line + m.group(2), page, count=1)
+    # The static note under the weather strip carried the old snapshot date and credited
+    # a source we do not read; the numbers now come from Open-Meteo on every build.
+    page = re.sub(r'درجات الحرارة كما رُصدت[^<]*',
+                  'درجات الحرارة محدَّثة عند كل بناء للموقع بتوقيت القاهرة. المصدر: Open-Meteo.',
+                  page, count=1)
     return page
 
 
