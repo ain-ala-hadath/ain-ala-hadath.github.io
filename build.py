@@ -9,7 +9,8 @@ the pinned editorial (index 0), newest first, together with any original
 editorial articles kept in site/editorial.json.
 
 New items carry only a headline, a short lead, the source name and a link to the
-source. Full articles are never copied.
+source. Full articles are never copied. New content is placed at the top of the
+list, so the hero (index 0) is the day's editorial brief.
 
 The build also refreshes two things that would otherwise go stale inside the
 page: the weather snapshot for the 27 governorates (Open-Meteo, at build time)
@@ -431,16 +432,16 @@ def build():
 
     if n:
         js_items = json.dumps(new_articles, ensure_ascii=False).replace('</', '<\\/')
-        # insert right after the first object (index 0 = pinned editor's piece)
+        # new content goes first, so index 0 (the hero) is today's editorial brief
+        # and the older base stories move down the list.
         i = page.index('var ARTICLES = [')
         j = page.index('[', i)
         first_obj = page.index('{', j)
-        obj_end = find_close(page, first_obj, '{', '}')
-        page = page[:obj_end + 1] + ',\n' + js_items[1:-1] + page[obj_end + 1:]
+        page = page[:first_obj] + js_items[1:-1] + ',\n' + page[first_obj:]
 
         # keep the pinned/featured picks pointing at the same old stories
         def shift(nums):
-            return '[' + ','.join('0' if int(x) == 0 else str(int(x) + n) for x in nums.split(',')) + ']'
+            return '[' + ','.join(str(int(x) + n) for x in nums.split(',')) + ']'
         page = re.sub(r'var FEATURED = \[([0-9,]+)\];',
                       lambda m: 'var FEATURED = %s;' % shift(m.group(1)), page, count=1)
         page = re.sub(r'var picks = \[([0-9,]+)\];',
